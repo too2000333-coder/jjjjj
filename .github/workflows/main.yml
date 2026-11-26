@@ -1,0 +1,293 @@
+name: Build APK
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write project files
+        run: |
+          mkdir -p ChargeMeter/app
+          cat > ChargeMeter/app/build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.kn9.chargemeter"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.kn9.chargemeter"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF_FILE
+          mkdir -p ChargeMeter/app/src/main
+          cat > ChargeMeter/app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="portrait">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_FILE
+          mkdir -p ChargeMeter/app/src/main/java/com/kn9/chargemeter
+          cat > ChargeMeter/app/src/main/java/com/kn9/chargemeter/GaugeView.kt <<'EOF_FILE'
+          package com.kn9.chargemeter
+
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.*
+          import android.net.Uri
+          import android.view.MotionEvent
+          import android.view.View
+          import kotlin.math.abs
+          import kotlin.math.cos
+          import kotlin.math.min
+          import kotlin.math.sin
+
+          class GaugeView(ctx: Context) : View(ctx) {
+              private val MAX = 300f
+              private val GREEN = Color.parseColor("#2EE66B")
+              private val RED = Color.parseColor("#FF4757")
+              private var target = 0f
+              private var shown = 0f
+              private var percent = 0
+              private var plugged = false
+
+              private val d = resources.displayMetrics.density
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val card = RectF()
+              private val oval = RectF()
+              private val pill = RectF()
+              private var cx = 0f; private var cy = 0f; private var r = 0f
+              private var sweep: SweepGradient? = null
+              private var blobG: RadialGradient? = null
+              private var blobR: RadialGradient? = null
+              private var blobW: RadialGradient? = null
+
+              fun update(w: Float, pct: Int, pl: Boolean) {
+                  target = w.coerceIn(0f, MAX); percent = pct; plugged = pl
+                  postInvalidateOnAnimation()
+              }
+
+              override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+                  val m = 18 * d
+                  card.set(m, m * 1.6f, w - m, h - m * 1.6f)
+                  cx = w / 2f
+                  r = min(card.width() * 0.40f, card.height() * 0.30f)
+                  cy = card.top + card.height() * 0.40f
+                  oval.set(cx - r, cy - r, cx + r, cy + r)
+                  sweep = SweepGradient(cx, cy,
+                      intArrayOf(RED, Color.WHITE, GREEN, GREEN),
+                      floatArrayOf(0f, 0.375f, 0.75f, 1f)).also {
+                      val mx = Matrix(); mx.postRotate(135f, cx, cy); it.setLocalMatrix(mx)
+                  }
+                  blobG = RadialGradient(w * 0.85f, h * 0.1f, w * 0.7f, Color.argb(190, 46, 230, 107), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+                  blobR = RadialGradient(w * 0.1f, h * 0.9f, w * 0.7f, Color.argb(190, 255, 71, 87), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+                  blobW = RadialGradient(w * 0.35f, h * 0.5f, w * 0.5f, Color.argb(70, 255, 255, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+                  val pw = 220 * d; val ph = 40 * d
+                  pill.set(cx - pw / 2, card.bottom - ph - 18 * d, cx + pw / 2, card.bottom - 18 * d)
+              }
+
+              override fun onDraw(c: Canvas) {
+                  canvas0(c)
+                  shown += (target - shown) * 0.12f
+                  if (abs(target - shown) > 0.05f) postInvalidateOnAnimation() else shown = target
+              }
+
+              private fun canvas0(c: Canvas) {
+                  c.drawColor(Color.parseColor("#0B1210"))
+                  p.reset(); p.isAntiAlias = true
+                  for (s in listOf(blobG, blobR, blobW)) { p.shader = s; c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), p) }
+                  p.shader = null
+
+                  // بطاقة زجاجية
+                  p.style = Paint.Style.FILL
+                  p.shader = LinearGradient(0f, card.top, 0f, card.bottom, Color.argb(70, 255, 255, 255), Color.argb(22, 255, 255, 255), Shader.TileMode.CLAMP)
+                  c.drawRoundRect(card, 34 * d, 34 * d, p)
+                  p.shader = null
+                  p.style = Paint.Style.STROKE; p.strokeWidth = 1.5f * d; p.color = Color.argb(110, 255, 255, 255)
+                  c.drawRoundRect(card, 34 * d, 34 * d, p)
+
+                  // العنوان والحالة
+                  p.style = Paint.Style.FILL; p.textAlign = Paint.Align.CENTER
+                  p.color = Color.WHITE; p.textSize = 20 * d; p.isFakeBoldText = true
+                  c.drawText("عداد سرعة الشحن ⚡", cx, card.top + 40 * d, p)
+                  p.color = if (plugged) GREEN else RED; p.textSize = 17 * d
+                  c.drawText(if (plugged) "جاري الشحن  •  $percent%" else "يرجى توصيل الشاحن", cx, card.top + 70 * d, p)
+
+                  // قوس العداد
+                  p.isFakeBoldText = false
+                  p.style = Paint.Style.STROKE; p.strokeCap = Paint.Cap.ROUND; p.strokeWidth = 14 * d
+                  p.color = Color.argb(35, 255, 255, 255)
+                  c.drawArc(oval, 135f, 270f, false, p)
+                  if (shown > 0.3f) {
+                      p.shader = sweep
+                      c.drawArc(oval, 135f, 270f * (shown / MAX), false, p)
+                      p.shader = null
+                  }
+
+                  // التدريجات
+                  p.strokeCap = Paint.Cap.BUTT; p.textSize = 11 * d
+                  var v = 0
+                  while (v <= MAX.toInt()) {
+                      val a = Math.toRadians(135.0 + 270.0 * v / MAX)
+                      val major = v % 50 == 0
+                      val r1 = r - (if (major) 30 else 22) * d; val r2 = r - 14 * d
+                      p.style = Paint.Style.STROKE; p.strokeWidth = (if (major) 2.5f else 1.2f) * d
+                      p.color = Color.argb(if (major) 230 else 130, 255, 255, 255)
+                      c.drawLine(cx + r1 * cos(a).toFloat(), cy + r1 * sin(a).toFloat(), cx + r2 * cos(a).toFloat(), cy + r2 * sin(a).toFloat(), p)
+                      if (major) {
+                          val rt = r - 44 * d
+                          p.style = Paint.Style.FILL; p.color = Color.WHITE
+                          c.drawText("$v", cx + rt * cos(a).toFloat(), cy + rt * sin(a).toFloat() + 4 * d, p)
+                      }
+                      v += 10
+                  }
+
+                  // الإبرة
+                  val na = Math.toRadians(135.0 + 270.0 * shown / MAX)
+                  val nx = cx + (r - 20 * d) * cos(na).toFloat(); val ny = cy + (r - 20 * d) * sin(na).toFloat()
+                  p.style = Paint.Style.STROKE; p.strokeCap = Paint.Cap.ROUND
+                  p.strokeWidth = 4 * d; p.color = RED
+                  c.drawLine(cx, cy, nx, ny, p)
+                  p.strokeWidth = 1.6f * d; p.color = Color.WHITE
+                  c.drawLine(cx, cy, nx, ny, p)
+                  p.style = Paint.Style.FILL; p.color = Color.WHITE; c.drawCircle(cx, cy, 11 * d, p)
+                  p.color = Color.parseColor("#0B1210"); c.drawCircle(cx, cy, 4.5f * d, p)
+
+                  // القيمة
+                  p.color = Color.WHITE; p.isFakeBoldText = true; p.textSize = 54 * d
+                  c.drawText(String.format("%.1f", shown), cx, cy + r * 0.72f, p)
+                  p.isFakeBoldText = false; p.textSize = 17 * d; p.color = Color.argb(170, 255, 255, 255)
+                  c.drawText("واط (W)", cx, cy + r * 0.72f + 26 * d, p)
+
+                  // الحقوق
+                  p.style = Paint.Style.FILL; p.color = Color.argb(40, 255, 255, 255)
+                  c.drawRoundRect(pill, 20 * d, 20 * d, p)
+                  p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d; p.color = Color.argb(110, 255, 255, 255)
+                  c.drawRoundRect(pill, 20 * d, 20 * d, p)
+                  p.style = Paint.Style.FILL; p.color = Color.WHITE; p.textSize = 15 * d
+                  c.drawText("حقوق: تيك توك @kn9_w", cx, pill.centerY() + 5.5f * d, p)
+              }
+
+              override fun onTouchEvent(e: MotionEvent): Boolean {
+                  if (e.action == MotionEvent.ACTION_UP && pill.contains(e.x, e.y)) {
+                      context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.tiktok.com/@kn9_w")))
+                  }
+                  return true
+              }
+          }
+          EOF_FILE
+          mkdir -p ChargeMeter/app/src/main/java/com/kn9/chargemeter
+          cat > ChargeMeter/app/src/main/java/com/kn9/chargemeter/MainActivity.kt <<'EOF_FILE'
+          package com.kn9.chargemeter
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.graphics.Color
+          import android.os.BatteryManager
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.WindowManager
+          import kotlin.math.abs
+
+          class MainActivity : Activity() {
+              private lateinit var gauge: GaugeView
+              private val handler = Handler(Looper.getMainLooper())
+
+              private val poll = object : Runnable {
+                  override fun run() {
+                      read()
+                      handler.postDelayed(this, 500)
+                  }
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  window.statusBarColor = Color.parseColor("#0B1210")
+                  window.navigationBarColor = Color.parseColor("#0B1210")
+                  gauge = GaugeView(this)
+                  setContentView(gauge)
+              }
+
+              override fun onResume() { super.onResume(); handler.post(poll) }
+              override fun onPause() { super.onPause(); handler.removeCallbacks(poll) }
+
+              private fun read() {
+                  val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
+                  val i: Intent? = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                  val plugged = (i?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+                  val level = i?.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) ?: 0
+                  val scale = i?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+                  val mv = i?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
+                  val pct = if (scale > 0) level * 100 / scale else 0
+
+                  // التيار الفعلي (ميكرو أمبير في أغلب الأجهزة)
+                  var cur = abs(bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW).toDouble())
+                  if (cur in 1.0..20000.0) cur *= 1000.0 // بعض الأجهزة ترجعه بالمللي أمبير
+                  val volts = mv / 1000.0
+                  val watts = if (plugged) (cur / 1_000_000.0 * volts).toFloat() else 0f
+                  gauge.update(watts, pct, plugged)
+              }
+          }
+          EOF_FILE
+          mkdir -p ChargeMeter/app/src/main/res/values
+          cat > ChargeMeter/app/src/main/res/values/strings.xml <<'EOF_FILE'
+          <resources><string name="app_name">عداد الشحن</string></resources>
+          EOF_FILE
+          mkdir -p ChargeMeter
+          cat > ChargeMeter/build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_FILE
+          mkdir -p ChargeMeter
+          cat > ChargeMeter/gradle.properties <<'EOF_FILE'
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          EOF_FILE
+          mkdir -p ChargeMeter
+          cat > ChargeMeter/settings.gradle.kts <<'EOF_FILE'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "ChargeMeter"
+          include(":app")
+          EOF_FILE
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.7"
+      - name: Build
+        working-directory: ChargeMeter
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChargeMeter-APK
+          path: ChargeMeter/app/build/outputs/apk/debug/app-debug.apk
